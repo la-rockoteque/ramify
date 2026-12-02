@@ -86,4 +86,4 @@ In both QA runs, `dash` and `mem` showed no moship project. This is not a defect
 - `cargo clippy --all-targets` in `cli/`: no warning.
 - `ramify write-set .ramify/work/shared-compose-files/qa-plan.md`: the diff stays inside the write set.
 
-**Yield:** 16 cases ran, 16 pass. QA found 1 defect (Q16) and the branch fixes it.
+**Yield:** 16 cases ran, 16 pass. QA found 1 defect (Q16) and the branch fixes it. The review added 5 cases (Q12b, Q17–Q20) for 9 findings. All pass: `shared_compose.rs` has 20 tests.
