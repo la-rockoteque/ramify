@@ -674,7 +674,7 @@ SPA that proxies to whichever API it got, and Storybook.
 | `RAMIFY_WORKTREES` | `../<repo>-wt` | Where `new` puts worktrees, relative to the primary checkout |
 | `RAMIFY_COPY` | none | Gitignored paths copied into a new worktree |
 | `RAMIFY_BOOTSTRAP` / `RAMIFY_READY` | none | Install command, and the file that exists once it is done |
-| `RAMIFY_COMPOSE_FILE` / `RAMIFY_CONTAINERS` | none | Shared containers. `RAMIFY_COMPOSE_FILE` takes one or more files, separated by spaces. The first file runs under a fixed compose project. Each other file keeps its own compose project, so ramify reuses its containers. A relative path starts at the primary checkout, and `~/` starts at `HOME`. `up` starts each file that has a service down. Only `shared-down --containers` stops them |
+| `RAMIFY_COMPOSE_FILE` / `RAMIFY_CONTAINERS` | none | Shared containers. `RAMIFY_COMPOSE_FILE` takes one or more files, separated by spaces. The first file runs under a fixed compose project. Each other file keeps its own compose project, so ramify reuses its containers. A relative path starts at the primary checkout, and `~/` starts at `HOME`. A path cannot contain a space. List only the project file's containers in `RAMIFY_CONTAINERS`: ramify finds the containers of the other files. `up` starts each file that has a service down. Only `shared-down --containers` stops them |
 | `RAMIFY_SERVICES` | none | Services in start order |
 | `<svc>_port` `_dir` `_health` `_cmd` | — | Base port, directory, readiness path, command |
 | `<svc>_shared_port` `_shared_cmd` `_shared_when` | — | Run once from the primary checkout while every changed path matches `_shared_when` |

@@ -32,12 +32,14 @@ a fenced block** — tool output reaches you, not reliably the human.
 
 ## What is shared and what is not
 
-- **Containers** (`RAMIFY_CONTAINERS`) run once, under a fixed compose project. Never
-  `docker compose down`: another session is likely mid-QA against that database.
+- **Containers** run once. The first file of `RAMIFY_COMPOSE_FILE` runs under a fixed compose
+  project. Each other file keeps its own project. Never `docker compose down`: another session
+  is likely mid-QA against that database. `ramify shared-down --containers` stops them with
+  `compose stop` and keeps the volumes.
 - **A service with `<svc>_shared_port`** runs once from the primary checkout while the branch
   changes nothing outside `<svc>_shared_when`. Its `<svc>_prepare` (migrations, say) runs only
   when the branch gets a private instance, because migrating the shared database changes what
-  every other reviewer sees. `ramify shared-down` is the deliberate way to stop it.
+  every other reviewer sees. `ramify shared-down` is the deliberate way to stop it. Add `--containers` to stop the containers too.
 - **Everything else is per worktree**, on a slot from a machine-wide registry: slot N is
   `<svc>_port + N`. `ramify status` prints the table.
 
