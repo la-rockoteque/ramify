@@ -11,6 +11,7 @@ steps:
 - {step: audit, date: '2026-12-02'}
 - {step: qa, date: '2026-12-02'}
 - {step: review, date: '2026-12-02'}
+- {step: pr, date: '2026-12-02', note: '#69'}
 ---
 
 # shared-compose-files
