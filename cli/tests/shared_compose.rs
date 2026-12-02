@@ -180,12 +180,51 @@ fn ups(log: &[String]) -> Vec<&String> {
 
 #[test]
 fn one_file_up_runs_compose_as_before() {
-    let f = Fixture::new("q1", "project.yml", "demo-db");
+    // The whole docker log matches the calls of 0.10.3, in its order.
+    let f = Fixture::new("q1", "project.yml", "demo-db demo-blob");
     f.running(&[]);
     f.run(&["up"]);
-    let log = f.log();
-    let expected = format!("compose -p demo -f {} up -d", f.path("project.yml"));
-    assert_eq!(ups(&log), vec![&expected], "log: {log:?}");
+    let file = f.path("project.yml");
+    let expected = vec![
+        "info".to_string(),
+        "ps --filter name=^demo-db$ --filter status=running -q".to_string(),
+        "ps --filter name=^demo-blob$ --filter status=running -q".to_string(),
+        format!("compose -p demo -f {file} up -d"),
+    ];
+    assert_eq!(f.log(), expected);
+
+    let f = Fixture::new("q1-services", "project.yml", "");
+    f.compose("project.yml", &["db", "blob"], &["db"]);
+    f.run(&["up"]);
+    let file = f.path("project.yml");
+    let expected = vec![
+        "info".to_string(),
+        format!("compose -p demo -f {file} ps --services --status running"),
+        format!("compose -f {file} config --services"),
+        format!("compose -p demo -f {file} up -d"),
+    ];
+    assert_eq!(f.log(), expected);
+
+    // As in 0.10.3, a project file that compose cannot read counts as up.
+    let f = Fixture::new("q1-unreadable", "project.yml", "");
+    let output = f.run(&["up"]);
+    let file = f.path("project.yml");
+    let expected = vec![
+        "info".to_string(),
+        format!("compose -p demo -f {file} ps --services --status running"),
+        format!("compose -f {file} config --services"),
+    ];
+    assert_eq!(f.log(), expected);
+    assert!(text(&output).contains("already up (shared)"), "{}", text(&output));
+}
+
+#[test]
+fn one_file_mem_lists_no_container() {
+    let f = Fixture::new("q3-mem", "project.yml", "demo-db");
+    f.running(&["demo-db"]);
+    let mem = text(&f.run(&["mem"]));
+    assert!(!mem.contains("demo-db"), "{mem}");
+    assert!(f.log().is_empty(), "log: {:?}", f.log());
 }
 
 #[test]
@@ -284,10 +323,13 @@ fn status_and_mem_list_extra_file_containers() {
     f.compose("extra.yml", &["frontend"], &["frontend"]);
     f.containers_of("extra.yml", &["penpot-frontend-1 running"]);
     let status = text(&f.run(&["status"]));
-    assert!(status.contains("penpot-frontend-1"), "{status}");
+    assert!(status.contains("penpot-frontend-1  up  123 MB"), "{status}");
     let mem = text(&f.run(&["mem"]));
-    assert!(mem.contains("penpot-frontend-1"), "{mem}");
-    assert!(mem.contains("123 MB"), "{mem}");
+    assert!(
+        mem.lines()
+            .any(|line| line.contains("penpot-frontend-1") && line.contains("123 MB  up")),
+        "{mem}"
+    );
 }
 
 #[test]
@@ -317,10 +359,9 @@ fn up_names_the_extra_file_that_fails() {
     let out = text(&output);
     assert!(!output.status.success(), "{out}");
     assert!(out.contains(&f.path("extra.yml")), "{out}");
-    assert!(
-        out.contains(&f.state.to_string_lossy().to_string()) && out.contains(".log"),
-        "{out}"
-    );
+    let log = f.state.join("repo/repo.compose-1.log");
+    assert!(out.contains(&log.to_string_lossy().to_string()), "{out}");
+    assert!(log.is_file(), "no log at {}", log.display());
 }
 
 #[test]

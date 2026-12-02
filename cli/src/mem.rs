@@ -32,8 +32,11 @@ pub fn mem(args: &[String]) -> i32 {
     let mut containers = Vec::new();
     for config in service_projects() {
         rows.extend(mem_project(&config, apply, "apply", &footprints));
-        for container in dash::containers(&config) {
-            containers.push((config.project.clone(), container));
+        // With one compose file, mem stays as in 0.10.3 and lists no container.
+        if config.compose_files().len() > 1 {
+            for container in dash::containers(&config) {
+                containers.push((config.project.clone(), container));
+            }
         }
     }
     println!("stacks");

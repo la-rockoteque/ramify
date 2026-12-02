@@ -101,13 +101,12 @@ pub fn status() -> i32 {
         eprintln!("ramify: {error}");
         return 1;
     }
-    let extras: Vec<ComposeFile> = config.compose_files().into_iter().skip(1).collect();
+    let extras = crate::dash::extra_containers(&config);
     if !config.containers.is_empty() || !extras.is_empty() {
         println!("containers (shared):");
-        for file in &extras {
-            for (name, up) in crate::dash::compose_containers(file) {
-                println!("  {name}  {}", if up { "up" } else { "DOWN" });
-            }
+        for container in &extras {
+            let memory = container.mb.map(|mb| format!("  {mb} MB")).unwrap_or_default();
+            println!("  {}  {}{memory}", container.name, if container.up { "up" } else { "DOWN" });
         }
         for container in &config.containers {
             if let Ok(output) = Command::new("docker")
@@ -1530,13 +1529,15 @@ fn ensure_containers(config: &Config, errors: &Path) -> Result<(), String> {
         return Err("Docker is not running. Start it, then run this again.".into());
     }
     let missing = if config.containers.is_empty() {
-        match files.first() {
-            // As in 0.10.3, an unreadable project file counts as up.
-            Some(file) => services_down(file).unwrap_or(false),
-            None => false,
-        }
+        files.first().is_some_and(project_file_down)
     } else {
-        config.containers.iter().any(|container| !container_running(container))
+        // No short circuit: 0.10.3 checks every container.
+        config
+            .containers
+            .iter()
+            .filter(|container| !container_running(container))
+            .count()
+            > 0
     };
     if missing {
         let Some(file) = files.first() else {
@@ -1591,26 +1592,38 @@ fn container_running(name: &str) -> bool {
         .unwrap_or(false)
 }
 
-/// True when a service of the file does not run. An unreadable file is an error, so a wrong
-/// path does not pass as "already up".
-fn services_down(file: &ComposeFile) -> Result<bool, String> {
-    let path = file.path.display();
-    let all = Command::new("docker")
-        .args(file_args_without_project(file))
-        .args(["config", "--services"])
-        .output()
-        .map_err(|error| format!("docker compose cannot read {path}: {error}"))?;
-    let services = sorted(&all.stdout);
-    if !all.status.success() || services.is_empty() {
-        return Err(format!("docker compose cannot read {path}: it names no service"));
-    }
+/// The running services of the file, then the output of `config --services`, in the order of 0.10.3.
+fn compose_services(file: &ComposeFile) -> (Vec<String>, std::io::Result<std::process::Output>) {
     let running = Command::new("docker")
         .args(file.args())
         .args(["ps", "--services", "--status", "running"])
         .output()
         .map(|output| output.stdout)
         .unwrap_or_default();
-    Ok(sorted(&running) != services)
+    let all = Command::new("docker")
+        .args(file_args_without_project(file))
+        .args(["config", "--services"])
+        .output();
+    (sorted(&running), all)
+}
+
+/// The check of 0.10.3: an unreadable project file with no running service counts as up.
+fn project_file_down(file: &ComposeFile) -> bool {
+    let (running, all) = compose_services(file);
+    running != sorted(&all.map(|output| output.stdout).unwrap_or_default())
+}
+
+/// True when a service of an extra file does not run. An unreadable file is an error, so a wrong
+/// path does not pass as "already up".
+fn services_down(file: &ComposeFile) -> Result<bool, String> {
+    let path = file.path.display();
+    let (running, all) = compose_services(file);
+    let all = all.map_err(|error| format!("docker compose cannot read {path}: {error}"))?;
+    let services = sorted(&all.stdout);
+    if !all.status.success() || services.is_empty() {
+        return Err(format!("docker compose cannot read {path}: it names no service"));
+    }
+    Ok(running != services)
 }
 
 /// `config --services` reads the file only, so it takes no project.

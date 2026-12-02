@@ -323,9 +323,25 @@ pub(crate) fn containers(config: &Config) -> Vec<Container> {
         .iter()
         .map(|name| (name.clone(), docker_running(name)))
         .collect();
-    for file in config.compose_files().iter().skip(1) {
-        rows.extend(compose_containers(file));
-    }
+    rows.extend(extra_rows(config));
+    with_memory(rows)
+}
+
+/// The containers of the extra compose files only, with their memory.
+pub(crate) fn extra_containers(config: &Config) -> Vec<Container> {
+    with_memory(extra_rows(config))
+}
+
+fn extra_rows(config: &Config) -> Vec<(String, bool)> {
+    config
+        .compose_files()
+        .iter()
+        .skip(1)
+        .flat_map(compose_containers)
+        .collect()
+}
+
+fn with_memory(rows: Vec<(String, bool)>) -> Vec<Container> {
     let running: Vec<&String> = rows.iter().filter(|(_, up)| *up).map(|(name, _)| name).collect();
     let memory = docker_memory(&running);
     rows.iter()
@@ -338,7 +354,7 @@ pub(crate) fn containers(config: &Config) -> Vec<Container> {
 }
 
 /// The containers of an extra compose file, running or not, with no need to list their names.
-pub(crate) fn compose_containers(file: &ComposeFile) -> Vec<(String, bool)> {
+fn compose_containers(file: &ComposeFile) -> Vec<(String, bool)> {
     let Ok(output) = Command::new("docker")
         .args(file.args())
         .args(["ps", "-a", "--format", "{{.Name}} {{.State}}"])
