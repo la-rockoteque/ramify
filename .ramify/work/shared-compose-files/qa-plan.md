@@ -37,11 +37,11 @@ cli/src/*.rs
 cli/tests/shared_compose.rs
 README.md
 examples/moship.conf
+# Deviation at review: the skill text named one fixed compose project. Other skills stay outside.
 skills/ask-for-qa/SKILL.md
 .ramify/work/shared-compose-files/*
 !cli/tests/reference/*
 !src/*
 !app/*
 !hooks/*
-!skills/*
 ```
