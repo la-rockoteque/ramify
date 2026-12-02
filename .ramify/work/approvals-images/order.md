@@ -7,6 +7,7 @@ created: 2026-12-02
 steps:
 - {step: diagnose, date: '2026-12-02'}
 - {step: fix, date: '2026-12-02'}
+- {step: review, date: '2026-12-02'}
 ---
 
 # approvals-images
