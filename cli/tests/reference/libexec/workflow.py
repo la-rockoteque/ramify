@@ -696,6 +696,7 @@ def cmd_asked(defs, args):
         return
     root = os.path.realpath(env("WF_ROOT"))
     files = []
+    budget = 4 << 20
     for rel in meta["ask"].get("files") or []:
         full = os.path.realpath(os.path.join(root, rel))
         kind = IMAGE_TYPES.get(os.path.splitext(rel)[1].lower())
@@ -703,11 +704,13 @@ def cmd_asked(defs, args):
             if os.path.commonpath([full, root]) != root:
                 raise OSError("outside the worktree")
             if kind:
-                with open(full, "rb") as f:
-                    data = f.read()
-                if len(data) > 4 << 20:
-                    files.append({"path": rel, "text": f"({rel} is {len(data) / (1 << 20):.1f} MB, over the 4 MB the window shows: open it from the worktree)"})
+                size = os.path.getsize(full)
+                if size > budget:
+                    files.append({"path": rel, "text": f"({rel} is {size / (1 << 20):.1f} MB, past the 4 MB of images the window shows for one request: open it from the worktree)"})
                 else:
+                    with open(full, "rb") as f:
+                        data = f.read()
+                    budget = max(0, budget - len(data))
                     files.append({"path": rel, "image": f"data:{kind};base64," + base64.b64encode(data).decode()})
                 continue
             with open(full, encoding="utf-8", errors="replace") as f:

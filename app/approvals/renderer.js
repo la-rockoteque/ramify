@@ -1,5 +1,6 @@
 // Lists the open requests, renders the files of the one picked, and turns the two buttons into
-// `ramify approve|reject`. Text from the branch goes into the DOM through markdown.js only.
+// `ramify approve|reject`. Text from the branch goes into the DOM through markdown.js only, and an
+// image through the src of an <img>.
 const POLL_MS = 3000;
 const $main = document.getElementById('main');
 const $queue = document.getElementById('queue');

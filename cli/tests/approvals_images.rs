@@ -90,3 +90,47 @@ fn an_attached_image_reaches_the_approvals_window_as_an_image() {
     let shell: serde_json::Value = serde_json::from_str(&reference(&fixture, &["step", "asked", "--json"])).unwrap();
     assert_eq!(shell["files"], asked["files"]);
 }
+
+#[test]
+fn images_past_the_budget_of_a_request_come_as_a_line_of_text() {
+    let fixture = temp("budget");
+    git(&["init", "-q", "-b", "main"], &fixture);
+    fs::write(fixture.join(".ramify.conf"), "RAMIFY_SERVICES=\"\"\n").unwrap();
+    let folder = fixture.join(".ramify/work/demo");
+    fs::create_dir_all(&folder).unwrap();
+    fs::write(
+        folder.join("order.md"),
+        "---\nworkflow: feature\nlane: standard\nbranch: main\ntags: []\ncreated: 2026-11-01\nsteps: []\n---\n\n# demo\n",
+    )
+    .unwrap();
+    fs::write(folder.join("spec.md"), "The spec.\n").unwrap();
+    // 3 MB, then 2 MB: the second goes past the 4 MB budget. The small SVG after them still fits.
+    fs::write(folder.join("big.png"), vec![0x89; 3 << 20]).unwrap();
+    fs::write(folder.join("SECOND.PNG"), vec![0x89; 2 << 20]).unwrap();
+    fs::write(folder.join("plan.svg"), "<svg xmlns='http://www.w3.org/2000/svg'/>").unwrap();
+    git(&["add", "."], &fixture);
+    git(&["commit", "-qm", "init"], &fixture);
+
+    let names: Vec<String> =
+        ["spec.md", "big.png", "SECOND.PNG", "plan.svg"].iter().map(|name| format!(".ramify/work/demo/{name}")).collect();
+    let mut args = vec!["step", "ask", "spec"];
+    for name in &names {
+        args.extend(["--file", name.as_str()]);
+    }
+    ramify(&fixture, &args);
+    let asked: serde_json::Value = serde_json::from_str(&ramify(&fixture, &["step", "asked", "--json"])).unwrap();
+    let files = asked["files"].as_array().unwrap();
+    let file = |path: &str| files.iter().find(|f| f["path"] == path).unwrap_or_else(|| panic!("{path} in {files:?}"));
+
+    assert!(file(".ramify/work/demo/big.png")["image"].as_str().unwrap().starts_with("data:image/png;base64,iYmJ"));
+    assert_eq!(
+        file(".ramify/work/demo/SECOND.PNG")["text"],
+        "(.ramify/work/demo/SECOND.PNG is 2.0 MB, past the 4 MB of images the window shows for one request: open it from the worktree)"
+    );
+    assert_eq!(
+        file(".ramify/work/demo/plan.svg")["image"],
+        "data:image/svg+xml;base64,PHN2ZyB4bWxucz0naHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmcnLz4="
+    );
+    let shell: serde_json::Value = serde_json::from_str(&reference(&fixture, &["step", "asked", "--json"])).unwrap();
+    assert_eq!(shell["files"], asked["files"]);
+}
