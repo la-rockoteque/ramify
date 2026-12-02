@@ -30,7 +30,9 @@ No ramify command stops shared containers, so the user stops Penpot by hand to f
 ## Acceptance criteria
 
 - AC1: Given `RAMIFY_COMPOSE_FILE='docker-compose.yml'` only, `up`, `status`, `dash`, `mem` and
-  `shared-down` behave exactly as in 0.10.3.
+  `shared-down` behave exactly as in 0.10.3, with one exception: `up` on a running stack also
+  checks the shared containers and starts the ones that are down. A failed check there is a
+  warning, and the card still shows. *(Amended at review. It needs the user's OK.)*
 - AC2: Given two files and the second file's services stopped, when `ramify up` runs, then it runs
   `docker compose -f <second> up -d` with no `-p`, and does not run compose for the first file.
 - AC3: Given two files with all services running, when `ramify up` runs, then it runs no
