@@ -8,6 +8,7 @@ steps:
 - {step: spec, date: '2026-12-02'}
 - {step: qa-plan, date: '2026-12-02'}
 - {step: build, date: '2026-12-02'}
+- {step: audit, date: '2026-12-02'}
 ---
 
 # shared-compose-files
