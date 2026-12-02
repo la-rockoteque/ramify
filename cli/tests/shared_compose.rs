@@ -375,3 +375,28 @@ fn extra_file_with_no_services_is_up() {
     assert!(out.contains(&f.path("extra.yml")), "{out}");
     assert!(ups(&f.log()).is_empty(), "log: {:?}", f.log());
 }
+
+#[test]
+fn up_on_a_running_stack_starts_stopped_containers() {
+    // Found in QA: after `shared-down --containers`, `up` on a running stack showed only the card.
+    let f = Fixture::new("q16", "project.yml extra/extra.yml", "demo-db");
+    f.compose("extra.yml", &["app"], &[]);
+    f.running(&[]);
+    let state = f.state.join("repo");
+    fs::create_dir_all(&state).unwrap();
+    // An env file with no service port: `ping_ports` takes the stack as running.
+    fs::write(state.join("repo.env"), "SLOT=1\n").unwrap();
+    let output = f.run(&["up"]);
+    let project = f.path("project.yml");
+    let extra = f.path("extra/extra.yml");
+    let ups = ups(&f.log()).into_iter().cloned().collect::<Vec<_>>();
+    assert_eq!(
+        ups,
+        vec![
+            format!("compose -p demo -f {project} up -d"),
+            format!("compose -f {extra} up -d"),
+        ],
+        "{}",
+        text(&output)
+    );
+}

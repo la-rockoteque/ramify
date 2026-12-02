@@ -1242,7 +1242,13 @@ pub fn up() -> i32 {
         .state_dir
         .join(format!("{}.env", config.worktree));
     if env.is_file() && ping_ports(&config, &env) {
+        // `shared-down --containers` can stop the containers under a running stack.
+        let started = ensure_containers(&config, &errors);
         drop(lock);
+        if let Err(error) = started {
+            eprintln!("ramify: {error}");
+            return 1;
+        }
         return card_with_smoke(true);
     }
     kill_worktree(&config, &config.worktree);
