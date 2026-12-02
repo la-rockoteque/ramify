@@ -1,0 +1,71 @@
+# Shared compose files QA results
+
+The `audit` step wrote this file. The `qa` step settles Q15 and completes the record.
+
+## Acceptance criteria
+
+| AC | Verdict | Code | Tests |
+|---|---|---|---|
+| AC1 | met | `cli/src/commands.rs` `ensure_containers`, `project_file_down`, `compose_services`; `cli/src/mem.rs` `mem`; `cli/src/dash.rs` `containers` | `one_file_up_runs_compose_as_before`, `one_file_shared_down_touches_no_container`, `one_file_mem_lists_no_container`, `parity.rs` |
+| AC2 | met | `cli/src/commands.rs` `ensure_containers`, `services_down`, `compose_up`; `cli/src/config.rs` `ComposeFile::args` | `up_starts_only_the_extra_file_that_is_down`, `up_starts_only_the_project_file_that_is_down`, `extra_file_with_no_services_is_up` |
+| AC3 | met | `cli/src/commands.rs` `ensure_containers` | `up_with_every_file_up_starts_nothing` |
+| AC4 | met | `cli/src/config.rs` `Config::compose_files`, `compose_path` | `extra_file_paths_resolve_from_home_and_primary` |
+| AC5 | met | `cli/src/dash.rs` `containers`, `extra_containers`, `compose_containers`; `cli/src/commands.rs` `status`, `dash_project`; `cli/src/mem.rs` `mem` | `dash_lists_extra_file_containers`, `status_and_mem_list_extra_file_containers` |
+| AC6 | met | `cli/src/commands.rs` `shared_down`, `stop_containers` | `shared_down_containers_stops_each_file` |
+| AC7 | met | `cli/src/commands.rs` `ensure_containers`, `compose_up` | `up_names_the_extra_file_that_fails` |
+| AC8 | met | `README.md` command table and variable table, `examples/moship.conf` | Q13 |
+
+## Audit fixes
+
+Commit `c98e278` fixes three gaps:
+
+- AC1 was partly met. With one file, `up` stopped at the first container that was down, so it made fewer `ps` calls than 0.10.3. It also ran `config --services` before `ps --services`. A project file that compose cannot read and that had running services did not start. `up` now makes the calls of 0.10.3, in the same order, with the same result.
+- AC1 was partly met. With one file, `mem` printed a new containers section and called Docker. `mem` now lists containers only when `RAMIFY_COMPOSE_FILE` has an extra file.
+- AC5 was partly met. `status` showed the state of each extra container, but not its memory. `status` now shows the memory too.
+
+The audit also made three tests stricter. Each new assertion fails on the code before `c98e278`:
+
+- `one_file_up_runs_compose_as_before` compares the whole Docker log with the calls of 0.10.3, for three cases: listed containers, compose services, and an unreadable project file.
+- `status_and_mem_list_extra_file_containers` finds the memory on the line of the extra container. Before, the memory of `demo-db` let the test pass.
+- `up_names_the_extra_file_that_fails` checks the exact log path, and checks that the log file exists.
+
+## Cases
+
+| Case | Step | Verdict | Evidence |
+|---|---|---|---|
+| Q1 | build | pass | `one_file_up_runs_compose_as_before` |
+| Q2 | build | pass | `one_file_shared_down_touches_no_container` |
+| Q3 | build | pass | `cargo test --manifest-path cli/Cargo.toml`: every suite passes, `parity.rs` 39 of 39, with no fixture change. `one_file_mem_lists_no_container` covers `mem` |
+| Q4 | build | pass | `up_starts_only_the_extra_file_that_is_down` |
+| Q5 | build | pass | `up_starts_only_the_project_file_that_is_down` |
+| Q6 | build | pass | `up_with_every_file_up_starts_nothing` |
+| Q7 | build | pass | `extra_file_paths_resolve_from_home_and_primary` |
+| Q8 | build | pass | `dash_lists_extra_file_containers` |
+| Q9 | build | pass | `status_and_mem_list_extra_file_containers` |
+| Q10 | build | pass | `shared_down_containers_stops_each_file` |
+| Q11 | build | pass | `up_names_the_extra_file_that_fails` |
+| Q12 | build | pass | `extra_file_with_no_services_is_up` |
+| Q13 | audit | pass | See Q13 below |
+| Q14 | audit | pass | See Q14 below |
+| Q15 | qa | pending | The `qa` step runs it on this machine with moship |
+
+### Q13: the README and the example against the code
+
+- `README.md`, command table, row `shared-down [--containers]`: it says that `--containers` stops the containers of each compose file with `docker compose stop`, never runs `down`, and keeps the volumes. `stop_containers` runs `compose [-p] -f <file> stop` for each file, and nothing else.
+- `README.md`, variable table, row `RAMIFY_COMPOSE_FILE` / `RAMIFY_CONTAINERS`: it says that the variable takes several files separated by spaces, that the first file has a fixed project, and that each other file keeps its own project. It also gives the `~/` and relative path rules, the `up` rule and the stop rule. `Config::compose_files`, `compose_path` and `ensure_containers` do the same.
+- `examples/moship.conf` lists `docker-compose.yml ~/penpot/docker-compose.yaml`, with a comment on the project file and on the stop rule.
+- The help line in `cli/src/main.rs` agrees with the README row.
+- `skills/ask-for-qa/SKILL.md` still says that containers run under a fixed compose project. That is true for the project file only. The file is outside the write set, so the audit did not change it.
+
+### Q14: no destructive compose call, and a fixed `-p` for the project file
+
+- The branch makes four compose calls: `up -d` in `compose_up`, `stop` in `stop_containers`, `ps` in `compose_services` and `compose_containers`, and `config --services` in `compose_services`. A scan of the added lines for `down`, `rm`, `-v` and `--volumes` finds only message text. The scan finds `shared-down` and `containers down`, so it does match.
+- `ComposeFile::args` adds `-p <project>` only when `project` is set. `Config::compose_files` sets it for index 0 only. `config --services` uses `file_args_without_project`, as 0.10.3 did.
+- `shared_down_containers_stops_each_file` checks `compose -p demo -f <project file> stop` and `compose -f <extra file> stop`, with no `down` and no `-v`.
+- A side-by-side run compares the 0.10.3 release binary with the branch binary. Both used the fake `docker` of the tests, with one compose file. The scenarios are `up` with listed containers down, `up` with listed containers up, `up` with compose services down, `up` with every service up, `up` with an unreadable file, and `status`, `dash`, `mem` and `shared-down`. The Docker logs are the same. The output is the same, except for the live machine memory figures of `mem`.
+
+## Checks
+
+- `cargo test --manifest-path cli/Cargo.toml`: pass. Unit 14, `hooks.rs` 8, `parity.rs` 39, `prompt.rs` 36, `run_ask.rs` 1, `shared_compose.rs` 12.
+- `cargo clippy --all-targets` in `cli/`: no warning.
+- `ramify write-set .ramify/work/shared-compose-files/qa-plan.md`: the diff stays inside the write set.
