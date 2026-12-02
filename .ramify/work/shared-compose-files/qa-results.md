@@ -1,6 +1,6 @@
 # Shared compose files QA results
 
-The `audit` step wrote this file. The `qa` step settles Q15 and completes the record.
+The `audit` step wrote this file. The `qa` step settled Q15 and Q16.
 
 ## Acceptance criteria
 
@@ -47,7 +47,7 @@ The audit also made three tests stricter. Each new assertion fails on the code b
 | Q12 | build | pass | `extra_file_with_no_services_is_up` |
 | Q13 | audit | pass | See Q13 below |
 | Q14 | audit | pass | See Q14 below |
-| Q15 | qa | pending | The `qa` step runs it on this machine with moship. Part 1 passes: run `20261202-101533-45780`. Part 2 found Q16 |
+| Q15 | qa | pass | Run `20261202-101533-45780`: `up` prints `already up (shared)` for each file; `status` shows the 8 Penpot containers with their memory. Run `20261202-103831-33067`: `shared-down --containers` stops both files (10 containers exited); `up` on the running stack starts each file again under the projects `moship` and `penpot`, with one Penpot set; the volumes stay. `dash` and `mem` are not checked live: they read the primary config and the project registry, so Q8 and Q9 settle them |
 | Q16 | qa (found) | fixed | `up_on_a_running_stack_starts_stopped_containers`. See Q16 below |
 
 ### Q13: the README and the example against the code
@@ -85,3 +85,5 @@ In both QA runs, `dash` and `mem` showed no moship project. This is not a defect
 - `cargo test --manifest-path cli/Cargo.toml`: pass. Unit 14, `hooks.rs` 8, `parity.rs` 39, `prompt.rs` 36, `run_ask.rs` 1, `shared_compose.rs` 13. `prompt_is_fast_with_twenty_worktrees` fails at times under a load average of 40, on the code before and after Q16. The prompt does not call `up`.
 - `cargo clippy --all-targets` in `cli/`: no warning.
 - `ramify write-set .ramify/work/shared-compose-files/qa-plan.md`: the diff stays inside the write set.
+
+**Yield:** 16 cases ran, 16 pass. QA found 1 defect (Q16) and the branch fixes it.
