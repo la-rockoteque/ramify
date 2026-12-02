@@ -47,7 +47,8 @@ The audit also made three tests stricter. Each new assertion fails on the code b
 | Q12 | build | pass | `extra_file_with_no_services_is_up` |
 | Q13 | audit | pass | See Q13 below |
 | Q14 | audit | pass | See Q14 below |
-| Q15 | qa | pending | The `qa` step runs it on this machine with moship |
+| Q15 | qa | pending | The `qa` step runs it on this machine with moship. Part 1 passes: run `20261202-101533-45780`. Part 2 found Q16 |
+| Q16 | qa (found) | fixed | `up_on_a_running_stack_starts_stopped_containers`. See Q16 below |
 
 ### Q13: the README and the example against the code
 
@@ -64,8 +65,23 @@ The audit also made three tests stricter. Each new assertion fails on the code b
 - `shared_down_containers_stops_each_file` checks `compose -p demo -f <project file> stop` and `compose -f <extra file> stop`, with no `down` and no `-v`.
 - A side-by-side run compares the 0.10.3 release binary with the branch binary. Both used the fake `docker` of the tests, with one compose file. The scenarios are `up` with listed containers down, `up` with listed containers up, `up` with compose services down, `up` with every service up, `up` with an unreadable file, and `status`, `dash`, `mem` and `shared-down`. The Docker logs are the same. The output is the same, except for the live machine memory figures of `mem`.
 
+### Q16: `up` on a running stack does not start stopped containers
+
+- Found in QA run `20261202-102938-47726`. `shared-down --containers` stopped both compose files. The next `up` printed only the card, and the containers stayed down.
+- Cause: `up` returns early through `card_with_smoke` when the stack answers. That path did not call `ensure_containers`.
+- Fix: the early path now calls `ensure_containers` first. An error from it stops `up` with exit 1. The path for a new stack is unchanged, so the calls of 0.10.3 stay the same there.
+- Test: `up_on_a_running_stack_starts_stopped_containers` writes an env file that `ping_ports` accepts, so `up` takes the early path. Before the fix the test found no `up -d` call. After it, the test finds `compose -p demo -f <project file> up -d` and `compose -f <extra file> up -d`.
+
+### The `dash` and `mem` output of the QA run
+
+In both QA runs, `dash` and `mem` showed no moship project. This is not a defect of the branch:
+
+- `dash::projects` finds a project in the registry (`~/.claude/ramify/projects`), or in a state folder that holds a `primary` file. The registry does not list moship, and no state folder has a `primary` file for it.
+- `Config::for_root` reads the config of the primary checkout. It does not read the `.ramify.conf` of the `ramify-qa` worktree, so `dash` cannot show the two files of that worktree.
+- To check `dash` and `mem` live, the primary config of moship must list the two files, and moship must be in the registry.
+
 ## Checks
 
-- `cargo test --manifest-path cli/Cargo.toml`: pass. Unit 14, `hooks.rs` 8, `parity.rs` 39, `prompt.rs` 36, `run_ask.rs` 1, `shared_compose.rs` 12.
+- `cargo test --manifest-path cli/Cargo.toml`: pass. Unit 14, `hooks.rs` 8, `parity.rs` 39, `prompt.rs` 36, `run_ask.rs` 1, `shared_compose.rs` 13. `prompt_is_fast_with_twenty_worktrees` fails at times under a load average of 40, on the code before and after Q16. The prompt does not call `up`.
 - `cargo clippy --all-targets` in `cli/`: no warning.
 - `ramify write-set .ramify/work/shared-compose-files/qa-plan.md`: the diff stays inside the write set.
