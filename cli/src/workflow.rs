@@ -535,6 +535,35 @@ fn gate_note(
     "  (human gate: record it only after the user's explicit OK)".into()
 }
 
+/// The largest image the approvals window gets, in bytes.
+const IMAGE_LIMIT: usize = 4 << 20;
+
+/// The media type of an image file, from its extension.
+fn image_type(path: &str) -> Option<&'static str> {
+    let extension = path.rsplit_once('.')?.1.to_ascii_lowercase();
+    Some(match extension.as_str() {
+        "png" => "image/png",
+        "jpg" | "jpeg" => "image/jpeg",
+        "gif" => "image/gif",
+        "webp" => "image/webp",
+        "svg" => "image/svg+xml",
+        _ => return None,
+    })
+}
+
+/// Standard base64, with padding.
+fn base64(bytes: &[u8]) -> String {
+    const ALPHABET: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let mut out = String::with_capacity(bytes.len().div_ceil(3) * 4);
+    for chunk in bytes.chunks(3) {
+        let n = (u32::from(chunk[0]) << 16) | (u32::from(*chunk.get(1).unwrap_or(&0)) << 8) | u32::from(*chunk.get(2).unwrap_or(&0));
+        for (index, shift) in [18, 12, 6, 0].into_iter().enumerate() {
+            out.push(if index <= chunk.len() { ALPHABET[(n >> shift & 63) as usize] as char } else { '=' });
+        }
+    }
+    out
+}
+
 pub fn asked_json(cfg: &Config) -> Result<String, String> {
     let definitions = definitions(cfg).ok_or("no workflows are defined")?;
     let work_dir = definitions
@@ -573,19 +602,23 @@ pub fn asked_json(cfg: &Config) -> Result<String, String> {
         .map(|relative| {
             let full = cfg.repo_root.join(relative);
             let canonical = full.canonicalize().unwrap_or_else(|_| full.clone());
-            let text = if !canonical.starts_with(&root) {
-                format!("(cannot read {relative}: outside the worktree)")
-            } else {
-                match std::fs::read(&canonical) {
-                    Ok(bytes) => {
-                        let limit = 512 << 10;
-                        let slice = &bytes[..bytes.len().min(limit)];
-                        String::from_utf8_lossy(slice).into_owned()
-                    }
-                    Err(error) => format!("(cannot read {relative}: {error})"),
-                }
+            if !canonical.starts_with(&root) {
+                return serde_json::json!({"path": relative, "text": format!("(cannot read {relative}: outside the worktree)")});
+            }
+            let bytes = match std::fs::read(&canonical) {
+                Ok(bytes) => bytes,
+                Err(error) => return serde_json::json!({"path": relative, "text": format!("(cannot read {relative}: {error})")}),
             };
-            serde_json::json!({"path": relative, "text": text})
+            // An image goes to the window as a data: URL, so it shows as a picture, not as text.
+            if let Some(kind) = image_type(relative) {
+                if bytes.len() > IMAGE_LIMIT {
+                    let size = bytes.len() as f64 / (1 << 20) as f64;
+                    return serde_json::json!({"path": relative, "text": format!("({relative} is {size:.1} MB, over the 4 MB the window shows: open it from the worktree)")});
+                }
+                return serde_json::json!({"path": relative, "image": format!("data:{kind};base64,{}", base64(&bytes))});
+            }
+            let slice = &bytes[..bytes.len().min(512 << 10)];
+            serde_json::json!({"path": relative, "text": String::from_utf8_lossy(slice)})
         })
         .collect();
     let value = serde_json::json!({

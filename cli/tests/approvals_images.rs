@@ -22,7 +22,17 @@ fn git(args: &[&str], dir: &Path) {
 }
 
 fn ramify(fixture: &Path, args: &[&str]) -> String {
-    let output = Command::new(env!("CARGO_BIN_EXE_ramify"))
+    run(Path::new(env!("CARGO_BIN_EXE_ramify")), fixture, args)
+}
+
+/// The reference implementation the CLI must match, in tests/reference.
+fn reference(fixture: &Path, args: &[&str]) -> String {
+    let binary = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/reference/bin/ramify");
+    run(&binary, fixture, args)
+}
+
+fn run(binary: &Path, fixture: &Path, args: &[&str]) -> String {
+    let output = Command::new(binary)
         .args(args)
         .env("RAMIFY_ROOT", fixture)
         .env("RAMIFY_STATE_DIR", fixture.join("state"))
@@ -76,4 +86,7 @@ fn an_attached_image_reaches_the_approvals_window_as_an_image() {
     );
     // A text file still comes as text.
     assert_eq!(file(".ramify/work/demo/spec.md")["text"], "The spec.\n");
+    // The reference gives the same files.
+    let shell: serde_json::Value = serde_json::from_str(&reference(&fixture, &["step", "asked", "--json"])).unwrap();
+    assert_eq!(shell["files"], asked["files"]);
 }
