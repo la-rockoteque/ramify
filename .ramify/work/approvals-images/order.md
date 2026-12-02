@@ -8,6 +8,7 @@ steps:
 - {step: diagnose, date: '2026-12-02'}
 - {step: fix, date: '2026-12-02'}
 - {step: review, date: '2026-12-02'}
+- {step: pr, date: '2026-12-02', note: '#70'}
 ---
 
 # approvals-images
