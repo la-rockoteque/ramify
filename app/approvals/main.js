@@ -20,7 +20,7 @@ let win = null;
 
 function ramify(argv, env = {}) {
   return new Promise((resolve) => {
-    execFile(RAMIFY, argv, { cwd: os.homedir(), env: { ...process.env, PATH, ...env }, timeout: 60_000, maxBuffer: 16 << 20 },
+    execFile(RAMIFY, argv, { cwd: os.homedir(), env: { ...process.env, PATH, ...env }, timeout: 60_000, maxBuffer: 64 << 20 },
       (err, stdout, stderr) => resolve({ code: err ? (typeof err.code === 'number' ? err.code : 1) : 0, stdout, stderr }));
   });
 }

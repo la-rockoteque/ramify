@@ -1,5 +1,6 @@
 // Lists the open requests, renders the files of the one picked, and turns the two buttons into
-// `ramify approve|reject`. Text from the branch goes into the DOM through markdown.js only.
+// `ramify approve|reject`. Text from the branch goes into the DOM through markdown.js only, and an
+// image through the src of an <img>.
 const POLL_MS = 3000;
 const $main = document.getElementById('main');
 const $queue = document.getElementById('queue');
@@ -54,7 +55,9 @@ function render() {
   const shown = a.files.find((f) => f.path === file[current]) ?? a.files[0];
   file[current] = shown?.path;
   const doc = el('article', { class: 'doc' });
-  if (shown) doc.append(window.markdown(shown.text));
+  // An image comes as a data: URL. The rest is text, drawn as markdown.
+  if (shown?.image) doc.append(el('img', { class: 'shot', src: shown.image, alt: shown.path }));
+  else if (shown) doc.append(window.markdown(shown.text));
 
   $main.replaceChildren(...[
     el('div', { class: 'head' },

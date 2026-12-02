@@ -535,6 +535,36 @@ fn gate_note(
     "  (human gate: record it only after the user's explicit OK)".into()
 }
 
+/// The image bytes one request sends to the approvals window, all its images together. An image
+/// past this budget comes as a line of text, so a few screenshots never overflow the window.
+const IMAGE_BUDGET: u64 = 4 << 20;
+
+/// The media type of an image file, from its extension.
+fn image_type(path: &str) -> Option<&'static str> {
+    let extension = Path::new(path).extension()?.to_str()?.to_ascii_lowercase();
+    Some(match extension.as_str() {
+        "png" => "image/png",
+        "jpg" | "jpeg" => "image/jpeg",
+        "gif" => "image/gif",
+        "webp" => "image/webp",
+        "svg" => "image/svg+xml",
+        _ => return None,
+    })
+}
+
+/// Standard base64, with padding.
+fn base64(bytes: &[u8]) -> String {
+    const ALPHABET: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let mut out = String::with_capacity(bytes.len().div_ceil(3) * 4);
+    for chunk in bytes.chunks(3) {
+        let n = (u32::from(chunk[0]) << 16) | (u32::from(*chunk.get(1).unwrap_or(&0)) << 8) | u32::from(*chunk.get(2).unwrap_or(&0));
+        for (index, shift) in [18, 12, 6, 0].into_iter().enumerate() {
+            out.push(if index <= chunk.len() { ALPHABET[(n >> shift & 63) as usize] as char } else { '=' });
+        }
+    }
+    out
+}
+
 pub fn asked_json(cfg: &Config) -> Result<String, String> {
     let definitions = definitions(cfg).ok_or("no workflows are defined")?;
     let work_dir = definitions
@@ -567,25 +597,40 @@ pub fn asked_json(cfg: &Config) -> Result<String, String> {
         Some(pattern.replace("{slug}", &story))
     });
     let root = cfg.repo_root.canonicalize().unwrap_or_else(|_| cfg.repo_root.clone());
+    let mut budget = IMAGE_BUDGET;
     let files: Vec<serde_json::Value> = ask
         .files
         .iter()
         .map(|relative| {
             let full = cfg.repo_root.join(relative);
             let canonical = full.canonicalize().unwrap_or_else(|_| full.clone());
-            let text = if !canonical.starts_with(&root) {
-                format!("(cannot read {relative}: outside the worktree)")
-            } else {
-                match std::fs::read(&canonical) {
-                    Ok(bytes) => {
-                        let limit = 512 << 10;
-                        let slice = &bytes[..bytes.len().min(limit)];
-                        String::from_utf8_lossy(slice).into_owned()
-                    }
-                    Err(error) => format!("(cannot read {relative}: {error})"),
+            if !canonical.starts_with(&root) {
+                return serde_json::json!({"path": relative, "text": format!("(cannot read {relative}: outside the worktree)")});
+            }
+            let unreadable = |error: std::io::Error| serde_json::json!({"path": relative, "text": format!("(cannot read {relative}: {error})")});
+            // An image goes to the window as a data: URL, so it shows as a picture, not as text.
+            if let Some(kind) = image_type(relative) {
+                let size = match std::fs::metadata(&canonical) {
+                    Ok(meta) => meta.len(),
+                    Err(error) => return unreadable(error),
+                };
+                if size > budget {
+                    let megabytes = size as f64 / (1 << 20) as f64;
+                    return serde_json::json!({"path": relative, "text": format!("({relative} is {megabytes:.1} MB, past the 4 MB of images the window shows for one request: open it from the worktree)")});
                 }
+                let bytes = match std::fs::read(&canonical) {
+                    Ok(bytes) => bytes,
+                    Err(error) => return unreadable(error),
+                };
+                budget = budget.saturating_sub(bytes.len() as u64);
+                return serde_json::json!({"path": relative, "image": format!("data:{kind};base64,{}", base64(&bytes))});
+            }
+            let bytes = match std::fs::read(&canonical) {
+                Ok(bytes) => bytes,
+                Err(error) => return unreadable(error),
             };
-            serde_json::json!({"path": relative, "text": text})
+            let slice = &bytes[..bytes.len().min(512 << 10)];
+            serde_json::json!({"path": relative, "text": String::from_utf8_lossy(slice)})
         })
         .collect();
     let value = serde_json::json!({
@@ -962,6 +1007,21 @@ pub fn progress_json(progress: &Progress) -> String {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn base64_matches_rfc_4648() {
+        for (input, output) in [("", ""), ("f", "Zg=="), ("fo", "Zm8="), ("foo", "Zm9v"), ("foob", "Zm9vYg=="), ("fooba", "Zm9vYmE="), ("foobar", "Zm9vYmFy")] {
+            assert_eq!(super::base64(input.as_bytes()), output);
+        }
+    }
+
+    #[test]
+    fn image_type_reads_the_extension_only() {
+        assert_eq!(super::image_type("a/SHOT.PNG"), Some("image/png"));
+        assert_eq!(super::image_type("a/b.svg"), Some("image/svg+xml"));
+        assert_eq!(super::image_type("a/.png"), None);
+        assert_eq!(super::image_type("a/notes.md"), None);
+    }
+
     use super::*;
 
     #[test]

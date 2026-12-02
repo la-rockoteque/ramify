@@ -27,6 +27,7 @@ WF_HOME/workflows.yml. A file that says `workflows: off` turns workflows off for
 A work order is <work_dir>/<slug>/order.md: YAML frontmatter, then free prose. The branch in the
 frontmatter is what ties it to a worktree, so a renamed folder still resolves.
 """
+import base64
 import datetime
 import glob
 import hashlib
@@ -46,6 +47,9 @@ from native_records import (Fail, NativeRecordLoader, record_option, order_workf
 
 
 SLUG = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]*")
+# The images the approvals window shows as pictures, by extension.
+IMAGE_TYPES = {".png": "image/png", ".jpg": "image/jpeg", ".jpeg": "image/jpeg", ".gif": "image/gif",
+               ".webp": "image/webp", ".svg": "image/svg+xml"}
 
 
 class Off(Exception):
@@ -692,11 +696,23 @@ def cmd_asked(defs, args):
         return
     root = os.path.realpath(env("WF_ROOT"))
     files = []
+    budget = 4 << 20
     for rel in meta["ask"].get("files") or []:
         full = os.path.realpath(os.path.join(root, rel))
+        kind = IMAGE_TYPES.get(os.path.splitext(rel)[1].lower())
         try:
             if os.path.commonpath([full, root]) != root:
                 raise OSError("outside the worktree")
+            if kind:
+                size = os.path.getsize(full)
+                if size > budget:
+                    files.append({"path": rel, "text": f"({rel} is {size / (1 << 20):.1f} MB, past the 4 MB of images the window shows for one request: open it from the worktree)"})
+                else:
+                    with open(full, "rb") as f:
+                        data = f.read()
+                    budget = max(0, budget - len(data))
+                    files.append({"path": rel, "image": f"data:{kind};base64," + base64.b64encode(data).decode()})
+                continue
             with open(full, encoding="utf-8", errors="replace") as f:
                 text = f.read(512 << 10)
         except OSError as e:
