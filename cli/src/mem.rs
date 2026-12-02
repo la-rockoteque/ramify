@@ -29,8 +29,12 @@ pub fn mem(args: &[String]) -> i32 {
     }
 
     let mut rows = Vec::new();
+    let mut containers = Vec::new();
     for config in service_projects() {
         rows.extend(mem_project(&config, apply, "apply", &footprints));
+        for container in dash::containers(&config) {
+            containers.push((config.project.clone(), container));
+        }
     }
     println!("stacks");
     if rows.is_empty() {
@@ -52,6 +56,20 @@ pub fn mem(args: &[String]) -> i32 {
         }
     }
     println!();
+
+    if !containers.is_empty() {
+        println!("containers (shared, ramify mem --apply leaves them alone)");
+        for (project, container) in &containers {
+            println!(
+                "  {:<16} {:<32} {:>6} MB  {}",
+                project,
+                container.name,
+                container.mb.unwrap_or(0),
+                if container.up { "up" } else { "DOWN" }
+            );
+        }
+        println!();
+    }
 
     let outside = outside_ramify(&footprints);
     if !outside.is_empty() {

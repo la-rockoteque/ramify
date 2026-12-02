@@ -177,6 +177,51 @@ impl Config {
     }
 }
 
+/// One file of `RAMIFY_COMPOSE_FILE`. Only the first file, the project file, has a fixed project:
+/// an extra file keeps the project compose gives it, so ramify reuses the containers it already runs.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ComposeFile {
+    pub path: PathBuf,
+    pub project: Option<String>,
+}
+
+impl ComposeFile {
+    /// `compose [-p <project>] -f <path>`, the start of each compose call for this file.
+    pub fn args(&self) -> Vec<std::ffi::OsString> {
+        let mut args: Vec<std::ffi::OsString> = vec!["compose".into()];
+        if let Some(project) = &self.project {
+            args.push("-p".into());
+            args.push(project.into());
+        }
+        args.push("-f".into());
+        args.push(self.path.clone().into_os_string());
+        args
+    }
+}
+
+impl Config {
+    pub fn compose_files(&self) -> Vec<ComposeFile> {
+        let project = self
+            .value("RAMIFY_COMPOSE_PROJECT")
+            .unwrap_or_else(|| self.project.clone());
+        words(&self.value("RAMIFY_COMPOSE_FILE").unwrap_or_default())
+            .iter()
+            .enumerate()
+            .map(|(index, word)| ComposeFile {
+                path: compose_path(&self.primary, word),
+                project: (index == 0).then(|| project.clone()),
+            })
+            .collect()
+    }
+}
+
+fn compose_path(primary: &Path, word: &str) -> PathBuf {
+    if let Some(rest) = word.strip_prefix("~/") {
+        return PathBuf::from(std::env::var("HOME").unwrap_or_default()).join(rest);
+    }
+    primary.join(word)
+}
+
 fn words(value: &str) -> Vec<String> {
     value.split_whitespace().map(str::to_string).collect()
 }

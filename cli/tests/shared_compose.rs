@@ -1,0 +1,336 @@
+//! Shared containers from several compose files. A fake `docker` first on `PATH` logs each call
+//! and answers from fixture files keyed by the compose file's basename. No test calls Docker.
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::process::{Command, Output};
+
+const FAKE_DOCKER: &str = r#"#!/bin/sh
+F=__FAKE__
+echo "$*" >> "$F/docker.log"
+case "$1" in
+info) exit 0 ;;
+stats) shift 4; for n in "$@"; do echo "$n 123MiB / 1GiB"; done; exit 0 ;;
+ps)
+  n=$(echo "$3" | sed 's/^name=^//; s/\$$//')
+  if grep -qx "$n" "$F/running-containers" 2>/dev/null; then
+    case "$*" in *-q*) echo abc ;; *) echo "  $n  Up 1 hour" ;; esac
+  fi
+  exit 0 ;;
+compose)
+  file=""; prev=""
+  for a in "$@"; do [ "$prev" = "-f" ] && file="$a"; prev="$a"; done
+  key=$(basename "$file")
+  case "$*" in
+  *" config --services"*) [ -f "$F/$key.services" ] || { echo "no such file" >&2; exit 1; }; cat "$F/$key.services" ;;
+  *" ps --services --status running"*) cat "$F/$key.running" 2>/dev/null ;;
+  *" ps -a --format"*) cat "$F/$key.containers" 2>/dev/null ;;
+  *" up -d"*) [ -f "$F/$key.fail" ] && { echo boom >&2; exit 1; }; echo started ;;
+  *" stop"*) echo stopped ;;
+  esac
+  exit 0 ;;
+esac
+exit 0
+"#;
+
+struct Fixture {
+    root: PathBuf,
+    fake: PathBuf,
+    home: PathBuf,
+    state: PathBuf,
+    registry: PathBuf,
+}
+
+fn temp(name: &str) -> PathBuf {
+    let dir = std::env::temp_dir().join(format!("ramify-compose-{}-{name}", std::process::id()));
+    let _ = fs::remove_dir_all(&dir);
+    fs::create_dir_all(&dir).unwrap();
+    dir.canonicalize().unwrap()
+}
+
+fn git(args: &[&str], cwd: &Path) {
+    let status = Command::new("git")
+        .args(args)
+        .current_dir(cwd)
+        .env("GIT_AUTHOR_NAME", "test")
+        .env("GIT_AUTHOR_EMAIL", "test@example.com")
+        .env("GIT_COMMITTER_NAME", "test")
+        .env("GIT_COMMITTER_EMAIL", "test@example.com")
+        .status()
+        .expect("git runs");
+    assert!(status.success(), "git {args:?} failed");
+}
+
+impl Fixture {
+    fn new(name: &str, compose_file: &str, containers: &str) -> Self {
+        let base = temp(name);
+        let root = base.join("repo");
+        let fake = base.join("fake");
+        let home = base.join("home");
+        let state = base.join("state");
+        for dir in [&root, &fake, &home, &state] {
+            fs::create_dir_all(dir).unwrap();
+        }
+        fs::create_dir_all(fake.join("bin")).unwrap();
+        let script = fake.join("bin/docker");
+        fs::write(
+            &script,
+            FAKE_DOCKER.replace("__FAKE__", &fake.to_string_lossy()),
+        )
+        .unwrap();
+        Command::new("chmod")
+            .arg("+x")
+            .arg(&script)
+            .status()
+            .unwrap();
+        git(&["init", "-q", "-b", "main"], &root);
+        fs::write(
+            root.join(".ramify.conf"),
+            format!(
+                "RAMIFY_SERVICES=\"web\"\nweb_port=47100\nweb_cmd='true'\nRAMIFY_MAX_SLOT=0\n\
+                 RAMIFY_COMPOSE_PROJECT=demo\nRAMIFY_COMPOSE_FILE='{compose_file}'\n\
+                 RAMIFY_CONTAINERS=\"{containers}\"\n"
+            ),
+        )
+        .unwrap();
+        git(&["add", "."], &root);
+        git(&["commit", "-qm", "init"], &root);
+        let registry = base.join("registry");
+        fs::write(&registry, format!("{}\n", root.display())).unwrap();
+        Fixture {
+            root,
+            fake,
+            home,
+            state,
+            registry,
+        }
+    }
+
+    /// A compose file's services, and which of them run.
+    fn compose(&self, file: &str, services: &[&str], running: &[&str]) {
+        fs::write(self.fake.join(format!("{file}.services")), lines(services)).unwrap();
+        fs::write(self.fake.join(format!("{file}.running")), lines(running)).unwrap();
+    }
+
+    fn containers_of(&self, file: &str, rows: &[&str]) {
+        fs::write(self.fake.join(format!("{file}.containers")), lines(rows)).unwrap();
+    }
+
+    fn running(&self, names: &[&str]) {
+        fs::write(self.fake.join("running-containers"), lines(names)).unwrap();
+    }
+
+    fn fail_up(&self, file: &str) {
+        fs::write(self.fake.join(format!("{file}.fail")), "").unwrap();
+    }
+
+    fn run(&self, args: &[&str]) -> Output {
+        let path = format!(
+            "{}:{}",
+            self.fake.join("bin").display(),
+            std::env::var("PATH").unwrap_or_default()
+        );
+        Command::new(env!("CARGO_BIN_EXE_ramify"))
+            .args(args)
+            .env("PATH", path)
+            .env("HOME", &self.home)
+            .env("RAMIFY_ROOT", &self.root)
+            .env("RAMIFY_STATE_DIR", &self.state)
+            .env("RAMIFY_REGISTRY", &self.registry)
+            .env(
+                "RAMIFY_HOME",
+                Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap(),
+            )
+            .env("NO_COLOR", "1")
+            .env_remove("RAMIFY_SHELL")
+            .env_remove("RAMIFY_COMPOSE_FILE")
+            .env_remove("RAMIFY_CONTAINERS")
+            .env_remove("RAMIFY_COMPOSE_PROJECT")
+            .output()
+            .expect("ramify runs")
+    }
+
+    fn log(&self) -> Vec<String> {
+        fs::read_to_string(self.fake.join("docker.log"))
+            .unwrap_or_default()
+            .lines()
+            .map(str::to_string)
+            .collect()
+    }
+
+    fn path(&self, relative: &str) -> String {
+        self.root.join(relative).to_string_lossy().into_owned()
+    }
+}
+
+fn lines(items: &[&str]) -> String {
+    items.iter().map(|item| format!("{item}\n")).collect()
+}
+
+fn text(output: &Output) -> String {
+    format!(
+        "{}{}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    )
+}
+
+fn ups(log: &[String]) -> Vec<&String> {
+    log.iter().filter(|line| line.ends_with(" up -d")).collect()
+}
+
+#[test]
+fn one_file_up_runs_compose_as_before() {
+    let f = Fixture::new("q1", "project.yml", "demo-db");
+    f.running(&[]);
+    f.run(&["up"]);
+    let log = f.log();
+    let expected = format!("compose -p demo -f {} up -d", f.path("project.yml"));
+    assert_eq!(ups(&log), vec![&expected], "log: {log:?}");
+}
+
+#[test]
+fn one_file_shared_down_touches_no_container() {
+    let f = Fixture::new("q2", "project.yml", "demo-db");
+    let output = f.run(&["shared-down"]);
+    assert!(output.status.success(), "{}", text(&output));
+    assert!(
+        !f.log().iter().any(|line| line.contains("stop")),
+        "log: {:?}",
+        f.log()
+    );
+}
+
+#[test]
+fn up_starts_only_the_extra_file_that_is_down() {
+    let f = Fixture::new("q4", "project.yml extra.yml", "demo-db");
+    f.running(&["demo-db"]);
+    f.compose("extra.yml", &["frontend", "backend"], &["frontend"]);
+    f.run(&["up"]);
+    let log = f.log();
+    let expected = format!("compose -f {} up -d", f.path("extra.yml"));
+    assert_eq!(ups(&log), vec![&expected], "log: {log:?}");
+}
+
+#[test]
+fn up_starts_only_the_project_file_that_is_down() {
+    let f = Fixture::new("q5", "project.yml extra.yml", "demo-db");
+    f.running(&[]);
+    f.compose("extra.yml", &["frontend"], &["frontend"]);
+    f.run(&["up"]);
+    let log = f.log();
+    let expected = format!("compose -p demo -f {} up -d", f.path("project.yml"));
+    assert_eq!(ups(&log), vec![&expected], "log: {log:?}");
+}
+
+#[test]
+fn up_with_every_file_up_starts_nothing() {
+    let f = Fixture::new("q6", "project.yml extra.yml", "demo-db");
+    f.running(&["demo-db"]);
+    f.compose(
+        "extra.yml",
+        &["frontend", "backend"],
+        &["backend", "frontend"],
+    );
+    let output = f.run(&["up"]);
+    assert!(ups(&f.log()).is_empty(), "log: {:?}", f.log());
+    assert_eq!(
+        text(&output).matches("already up (shared)").count(),
+        2,
+        "{}",
+        text(&output)
+    );
+}
+
+#[test]
+fn extra_file_paths_resolve_from_home_and_primary() {
+    let f = Fixture::new(
+        "q7",
+        "project.yml ~/x/extra.yml y/extra2.yml /abs/extra3.yml",
+        "demo-db",
+    );
+    f.running(&["demo-db"]);
+    for file in ["extra.yml", "extra2.yml", "extra3.yml"] {
+        f.compose(file, &["svc"], &["svc"]);
+    }
+    f.run(&["up"]);
+    let log = f.log().join("\n");
+    let home = format!("-f {}/x/extra.yml ", f.home.display());
+    let primary = format!("-f {} ", f.path("y/extra2.yml"));
+    assert!(log.contains(&home), "log: {log}");
+    assert!(log.contains(&primary), "log: {log}");
+    assert!(log.contains("-f /abs/extra3.yml "), "log: {log}");
+}
+
+#[test]
+fn dash_lists_extra_file_containers() {
+    let f = Fixture::new("q8", "project.yml extra.yml", "demo-db");
+    f.running(&["demo-db"]);
+    f.compose("extra.yml", &["frontend", "db"], &["frontend"]);
+    f.containers_of(
+        "extra.yml",
+        &["penpot-frontend-1 running", "penpot-db-1 exited"],
+    );
+    let output = f.run(&["dash"]);
+    let out = text(&output);
+    assert!(out.contains("penpot-frontend-1 up 123 MB"), "{out}");
+    assert!(out.contains("penpot-db-1 DOWN"), "{out}");
+    assert!(out.contains("demo-db up 123 MB"), "{out}");
+}
+
+#[test]
+fn status_and_mem_list_extra_file_containers() {
+    let f = Fixture::new("q9", "project.yml extra.yml", "demo-db");
+    f.running(&["demo-db"]);
+    f.compose("extra.yml", &["frontend"], &["frontend"]);
+    f.containers_of("extra.yml", &["penpot-frontend-1 running"]);
+    let status = text(&f.run(&["status"]));
+    assert!(status.contains("penpot-frontend-1"), "{status}");
+    let mem = text(&f.run(&["mem"]));
+    assert!(mem.contains("penpot-frontend-1"), "{mem}");
+    assert!(mem.contains("123 MB"), "{mem}");
+}
+
+#[test]
+fn shared_down_containers_stops_each_file() {
+    let f = Fixture::new("q10", "project.yml extra.yml", "demo-db");
+    let output = f.run(&["shared-down", "--containers"]);
+    assert!(output.status.success(), "{}", text(&output));
+    let log = f.log();
+    let stops: Vec<&String> = log.iter().filter(|line| line.ends_with(" stop")).collect();
+    let project = format!("compose -p demo -f {} stop", f.path("project.yml"));
+    let extra = format!("compose -f {} stop", f.path("extra.yml"));
+    assert_eq!(stops, vec![&project, &extra], "log: {log:?}");
+    assert!(
+        !log.iter()
+            .any(|line| line.contains(" down") || line.contains(" -v")),
+        "log: {log:?}"
+    );
+}
+
+#[test]
+fn up_names_the_extra_file_that_fails() {
+    let f = Fixture::new("q11", "project.yml extra.yml", "demo-db");
+    f.running(&["demo-db"]);
+    f.compose("extra.yml", &["frontend"], &[]);
+    f.fail_up("extra.yml");
+    let output = f.run(&["up"]);
+    let out = text(&output);
+    assert!(!output.status.success(), "{out}");
+    assert!(out.contains(&f.path("extra.yml")), "{out}");
+    assert!(
+        out.contains(&f.state.to_string_lossy().to_string()) && out.contains(".log"),
+        "{out}"
+    );
+}
+
+#[test]
+fn extra_file_with_no_services_is_up() {
+    // The name comes from the QA plan: an unreadable extra file is an error, not a silent pass.
+    let f = Fixture::new("q12", "project.yml extra.yml", "demo-db");
+    f.running(&["demo-db"]);
+    let output = f.run(&["up"]);
+    let out = text(&output);
+    assert!(!output.status.success(), "{out}");
+    assert!(out.contains(&f.path("extra.yml")), "{out}");
+    assert!(ups(&f.log()).is_empty(), "log: {:?}", f.log());
+}
