@@ -628,7 +628,7 @@ ramify prune --apply       # remove merged branches and their worktrees
 | `jira login` / `jira check` | Store a Jira API token in the Keychain, or test it |
 | `ticket start` / `ticket sync` / `ticket watch` | Assign the story and start work, synchronize once, or resume automatic synchronization |
 | `delete <worktree> [--yes]` | Force-delete one worktree and its branch |
-| `shared-down` | Stop the shared service instances |
+| `shared-down [--containers]` | Stop the shared service instances. `--containers` also stops the shared containers of each compose file with `docker compose stop`. It never runs `down` and keeps the volumes |
 | `classify` | The workflow actions of a tool call, from JSON on stdin |
 | `hooks list \| trust [dir] \| untrust [dir] \| snapshot \| bridge pre\|post` | List every hook, trust or untrust the hook files of a project, keep the bridge's hook files at session start, or run the workflow bridge for Claude Code and Codex |
 | `statusline [--json]` | A status line segment: the session's worktree and branch |
@@ -674,7 +674,7 @@ SPA that proxies to whichever API it got, and Storybook.
 | `RAMIFY_WORKTREES` | `../<repo>-wt` | Where `new` puts worktrees, relative to the primary checkout |
 | `RAMIFY_COPY` | none | Gitignored paths copied into a new worktree |
 | `RAMIFY_BOOTSTRAP` / `RAMIFY_READY` | none | Install command, and the file that exists once it is done |
-| `RAMIFY_COMPOSE_FILE` / `RAMIFY_CONTAINERS` | none | Shared containers, started under a fixed compose project and never stopped |
+| `RAMIFY_COMPOSE_FILE` / `RAMIFY_CONTAINERS` | none | Shared containers. `RAMIFY_COMPOSE_FILE` takes one or more files, separated by spaces. The first file runs under a fixed compose project. Each other file keeps its own compose project, so ramify reuses its containers. A relative path starts at the primary checkout, and `~/` starts at `HOME`. A path cannot contain a space. List only the project file's containers in `RAMIFY_CONTAINERS`: ramify finds the containers of the other files. `up` starts each file that has a service down. Only `shared-down --containers` stops them |
 | `RAMIFY_SERVICES` | none | Services in start order |
 | `<svc>_port` `_dir` `_health` `_cmd` | — | Base port, directory, readiness path, command |
 | `<svc>_shared_port` `_shared_cmd` `_shared_when` | — | Run once from the primary checkout while every changed path matches `_shared_when` |

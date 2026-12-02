@@ -1,4 +1,4 @@
-use crate::config::{git, Config};
+use crate::config::{git, ComposeFile, Config};
 use crate::workflow;
 use serde::Serialize;
 use sha1::{Digest, Sha1};
@@ -318,22 +318,60 @@ pub(crate) fn shared(config: &Config, processes: &[Process]) -> Vec<Shared> {
 }
 
 pub(crate) fn containers(config: &Config) -> Vec<Container> {
-    if config.containers.is_empty() {
-        return Vec::new();
-    }
-    let running: Vec<&String> = config
+    let mut rows: Vec<(String, bool)> = config
         .containers
         .iter()
-        .filter(|name| docker_running(name))
+        .map(|name| (name.clone(), docker_running(name)))
         .collect();
-    let memory = docker_memory(&running);
+    rows.extend(extra_rows(config));
+    with_memory(rows)
+}
+
+/// The containers of the extra compose files only, with their memory.
+pub(crate) fn extra_containers(config: &Config) -> Vec<Container> {
+    with_memory(extra_rows(config))
+}
+
+/// A name also in `RAMIFY_CONTAINERS` shows once, from that list.
+fn extra_rows(config: &Config) -> Vec<(String, bool)> {
     config
-        .containers
+        .compose_files()
         .iter()
-        .map(|name| Container {
+        .skip(1)
+        .flat_map(compose_containers)
+        .filter(|(name, _)| !config.containers.contains(name))
+        .collect()
+}
+
+fn with_memory(rows: Vec<(String, bool)>) -> Vec<Container> {
+    let running: Vec<&String> = rows.iter().filter(|(_, up)| *up).map(|(name, _)| name).collect();
+    let memory = docker_memory(&running);
+    rows.iter()
+        .map(|(name, up)| Container {
             name: name.clone(),
-            up: running.contains(&name),
+            up: *up,
             mb: memory.get(name).copied(),
+        })
+        .collect()
+}
+
+/// The containers of an extra compose file, running or not, with no need to list their names.
+/// A file that compose cannot read shows as one row with its path, down, so it does not vanish.
+fn compose_containers(file: &ComposeFile) -> Vec<(String, bool)> {
+    let output = match Command::new("docker")
+        .args(file.args())
+        .args(["ps", "-a", "--format", "{{.Name}} {{.State}}"])
+        .output()
+    {
+        Ok(output) if output.status.success() => output,
+        _ => return vec![(file.path.display().to_string(), false)],
+    };
+    String::from_utf8_lossy(&output.stdout)
+        .lines()
+        .filter_map(|line| {
+            let mut parts = line.split_whitespace();
+            let name = parts.next()?;
+            Some((name.to_string(), parts.next() == Some("running")))
         })
         .collect()
 }

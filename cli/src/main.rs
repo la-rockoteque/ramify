@@ -43,7 +43,7 @@ const COMMANDS: &[(&str, &str, &str)] = &[
     ("watch", "watch [seconds]", "redraw the dashboard every few seconds (default 2)"),
     ("menu", "menu", "interactive menu for this project"),
     ("status", "status", "this worktree's slot, ports and processes"),
-    ("shared-down", "shared-down", "stop the shared services"),
+    ("shared-down", "shared-down [--containers]", "stop the shared services; --containers stops the shared containers too, with compose stop"),
     ("cleanup", "cleanup", "release stale slots, kill orphans and strays, drop dead state"),
     ("prune", "prune [--all] [--apply]", "remove merged branches and their worktrees; dry run without --apply"),
     ("delete", "delete <worktree> [--yes]", "force-delete a worktree and its branch, merged or not"),
@@ -185,7 +185,7 @@ fn main() {
         std::process::exit(commands::down());
     }
     if command == "shared-down" {
-        std::process::exit(commands::shared_down());
+        std::process::exit(commands::shared_down(&args[1..]));
     }
     if command == "ping" {
         std::process::exit(commands::ping());
