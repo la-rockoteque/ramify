@@ -217,7 +217,11 @@ impl Config {
 
 fn compose_path(primary: &Path, word: &str) -> PathBuf {
     if let Some(rest) = word.strip_prefix("~/") {
-        return PathBuf::from(std::env::var("HOME").unwrap_or_default()).join(rest);
+        // Without HOME, the primary checkout is the base, not the current directory.
+        return match std::env::var_os("HOME").filter(|home| !home.is_empty()) {
+            Some(home) => PathBuf::from(home).join(rest),
+            None => primary.join(rest),
+        };
     }
     primary.join(word)
 }

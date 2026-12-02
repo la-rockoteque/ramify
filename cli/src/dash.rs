@@ -332,12 +332,14 @@ pub(crate) fn extra_containers(config: &Config) -> Vec<Container> {
     with_memory(extra_rows(config))
 }
 
+/// A name also in `RAMIFY_CONTAINERS` shows once, from that list.
 fn extra_rows(config: &Config) -> Vec<(String, bool)> {
     config
         .compose_files()
         .iter()
         .skip(1)
         .flat_map(compose_containers)
+        .filter(|(name, _)| !config.containers.contains(name))
         .collect()
 }
 
@@ -354,13 +356,15 @@ fn with_memory(rows: Vec<(String, bool)>) -> Vec<Container> {
 }
 
 /// The containers of an extra compose file, running or not, with no need to list their names.
+/// A file that compose cannot read shows as one row with its path, down, so it does not vanish.
 fn compose_containers(file: &ComposeFile) -> Vec<(String, bool)> {
-    let Ok(output) = Command::new("docker")
+    let output = match Command::new("docker")
         .args(file.args())
         .args(["ps", "-a", "--format", "{{.Name}} {{.State}}"])
         .output()
-    else {
-        return Vec::new();
+    {
+        Ok(output) if output.status.success() => output,
+        _ => return vec![(file.path.display().to_string(), false)],
     };
     String::from_utf8_lossy(&output.stdout)
         .lines()

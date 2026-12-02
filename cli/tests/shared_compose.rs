@@ -8,7 +8,7 @@ const FAKE_DOCKER: &str = r#"#!/bin/sh
 F=__FAKE__
 echo "$*" >> "$F/docker.log"
 case "$1" in
-info) exit 0 ;;
+info) [ -f "$F/info.fail" ] && exit 1; exit 0 ;;
 stats) shift 4; for n in "$@"; do echo "$n 123MiB / 1GiB"; done; exit 0 ;;
 ps)
   n=$(echo "$3" | sed 's/^name=^//; s/\$$//')
@@ -23,9 +23,9 @@ compose)
   case "$*" in
   *" config --services"*) [ -f "$F/$key.services" ] || { echo "no such file" >&2; exit 1; }; cat "$F/$key.services" ;;
   *" ps --services --status running"*) cat "$F/$key.running" 2>/dev/null ;;
-  *" ps -a --format"*) cat "$F/$key.containers" 2>/dev/null ;;
+  *" ps -a --format"*) [ -f "$F/$key.psfail" ] && { echo "no such file" >&2; exit 1; }; cat "$F/$key.containers" 2>/dev/null ;;
   *" up -d"*) [ -f "$F/$key.fail" ] && { echo boom >&2; exit 1; }; echo started ;;
-  *" stop"*) echo stopped ;;
+  *" stop"*) [ -f "$F/$key.stopfail" ] && { echo boom >&2; exit 1; }; echo stopped ;;
   esac
   exit 0 ;;
 esac
@@ -33,6 +33,7 @@ exit 0
 "#;
 
 struct Fixture {
+    base: PathBuf,
     root: PathBuf,
     fake: PathBuf,
     home: PathBuf,
@@ -97,6 +98,7 @@ impl Fixture {
         let registry = base.join("registry");
         fs::write(&registry, format!("{}\n", root.display())).unwrap();
         Fixture {
+            base,
             root,
             fake,
             home,
@@ -123,13 +125,30 @@ impl Fixture {
         fs::write(self.fake.join(format!("{file}.fail")), "").unwrap();
     }
 
+    /// Makes the fake fail one call: `info.fail`, `<file>.stopfail` or `<file>.psfail`.
+    fn fail(&self, marker: &str) {
+        fs::write(self.fake.join(marker), "").unwrap();
+    }
+
+    /// An env file with no service port: `ping_ports` takes the stack as running.
+    fn running_stack(&self) {
+        let state = self.state.join("repo");
+        fs::create_dir_all(&state).unwrap();
+        fs::write(state.join("repo.env"), "SLOT=1\n").unwrap();
+    }
+
     fn run(&self, args: &[&str]) -> Output {
+        self.command(args).output().expect("ramify runs")
+    }
+
+    fn command(&self, args: &[&str]) -> Command {
         let path = format!(
             "{}:{}",
             self.fake.join("bin").display(),
             std::env::var("PATH").unwrap_or_default()
         );
-        Command::new(env!("CARGO_BIN_EXE_ramify"))
+        let mut command = Command::new(env!("CARGO_BIN_EXE_ramify"));
+        command
             .args(args)
             .env("PATH", path)
             .env("HOME", &self.home)
@@ -144,9 +163,8 @@ impl Fixture {
             .env_remove("RAMIFY_SHELL")
             .env_remove("RAMIFY_COMPOSE_FILE")
             .env_remove("RAMIFY_CONTAINERS")
-            .env_remove("RAMIFY_COMPOSE_PROJECT")
-            .output()
-            .expect("ramify runs")
+            .env_remove("RAMIFY_COMPOSE_PROJECT");
+        command
     }
 
     fn log(&self) -> Vec<String> {
@@ -159,6 +177,12 @@ impl Fixture {
 
     fn path(&self, relative: &str) -> String {
         self.root.join(relative).to_string_lossy().into_owned()
+    }
+}
+
+impl Drop for Fixture {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.base);
     }
 }
 
@@ -365,14 +389,27 @@ fn up_names_the_extra_file_that_fails() {
 }
 
 #[test]
-fn extra_file_with_no_services_is_up() {
-    // The name comes from the QA plan: an unreadable extra file is an error, not a silent pass.
+fn extra_file_that_compose_cannot_read_is_an_error() {
     let f = Fixture::new("q12", "project.yml extra.yml", "demo-db");
     f.running(&["demo-db"]);
     let output = f.run(&["up"]);
     let out = text(&output);
     assert!(!output.status.success(), "{out}");
     assert!(out.contains(&f.path("extra.yml")), "{out}");
+    // The message carries what compose said, not a guess.
+    assert!(out.contains("no such file"), "{out}");
+    assert!(ups(&f.log()).is_empty(), "log: {:?}", f.log());
+}
+
+#[test]
+fn extra_file_with_no_services_is_an_error() {
+    let f = Fixture::new("r3", "project.yml extra.yml", "demo-db");
+    f.running(&["demo-db"]);
+    f.compose("extra.yml", &[], &[]);
+    let output = f.run(&["up"]);
+    let out = text(&output);
+    assert!(!output.status.success(), "{out}");
+    assert!(out.contains(&format!("{} names no service", f.path("extra.yml"))), "{out}");
     assert!(ups(&f.log()).is_empty(), "log: {:?}", f.log());
 }
 
@@ -382,10 +419,7 @@ fn up_on_a_running_stack_starts_stopped_containers() {
     let f = Fixture::new("q16", "project.yml extra/extra.yml", "demo-db");
     f.compose("extra.yml", &["app"], &[]);
     f.running(&[]);
-    let state = f.state.join("repo");
-    fs::create_dir_all(&state).unwrap();
-    // An env file with no service port: `ping_ports` takes the stack as running.
-    fs::write(state.join("repo.env"), "SLOT=1\n").unwrap();
+    f.running_stack();
     let output = f.run(&["up"]);
     let project = f.path("project.yml");
     let extra = f.path("extra/extra.yml");
@@ -399,4 +433,88 @@ fn up_on_a_running_stack_starts_stopped_containers() {
         "{}",
         text(&output)
     );
+}
+
+#[test]
+fn up_on_a_running_stack_with_docker_down_still_shows_the_card() {
+    let f = Fixture::new("r1a", "project.yml", "demo-db");
+    f.running_stack();
+    f.fail("info.fail");
+    let output = f.run(&["up"]);
+    let out = text(&output);
+    assert!(output.status.success(), "{out}");
+    assert!(out.contains("warning: Docker is not running"), "{out}");
+    assert!(out.contains("repo"), "no card: {out}");
+    assert!(!f.state.join("repo/repo.errors").exists(), "{out}");
+}
+
+#[test]
+fn one_file_running_stack_with_containers_up_starts_nothing() {
+    let f = Fixture::new("r1b", "project.yml", "demo-db demo-blob");
+    f.running(&["demo-db", "demo-blob"]);
+    f.running_stack();
+    let output = f.run(&["up"]);
+    assert!(output.status.success(), "{}", text(&output));
+    let checks: Vec<String> = f
+        .log()
+        .into_iter()
+        .filter(|line| !line.starts_with("stats"))
+        .collect();
+    assert_eq!(
+        checks,
+        vec![
+            "info".to_string(),
+            "ps --filter name=^demo-db$ --filter status=running -q".to_string(),
+            "ps --filter name=^demo-blob$ --filter status=running -q".to_string(),
+        ],
+        "{}",
+        text(&output)
+    );
+}
+
+#[test]
+fn shared_down_containers_exits_1_when_a_stop_fails() {
+    let f = Fixture::new("r2", "project.yml extra.yml", "demo-db");
+    f.fail("extra.yml.stopfail");
+    let output = f.run(&["shared-down", "--containers"]);
+    let out = text(&output);
+    assert_eq!(output.status.code(), Some(1), "{out}");
+    assert!(out.contains(&f.path("extra.yml")), "{out}");
+    // The other file still stops.
+    let project = format!("compose -p demo -f {} stop", f.path("project.yml"));
+    assert!(f.log().contains(&project), "log: {:?}", f.log());
+}
+
+#[test]
+fn status_shows_an_unreadable_extra_file_as_down() {
+    let f = Fixture::new("r5", "project.yml extra.yml", "demo-db");
+    f.fail("extra.yml.psfail");
+    let output = f.run(&["status"]);
+    let out = text(&output);
+    assert!(
+        out.lines()
+            .any(|line| line.contains(&f.path("extra.yml")) && line.contains("DOWN")),
+        "{out}"
+    );
+}
+
+#[test]
+fn extra_file_under_home_resolves_under_primary_without_home() {
+    let f = Fixture::new("r6", "project.yml ~/x/extra.yml", "demo-db");
+    f.running(&["demo-db"]);
+    f.compose("extra.yml", &["app"], &["app"]);
+    let output = f.command(&["up"]).env_remove("HOME").output().expect("ramify runs");
+    let expected = format!("compose -f {} config --services", f.path("x/extra.yml"));
+    assert!(f.log().contains(&expected), "log: {:?}\n{}", f.log(), text(&output));
+}
+
+#[test]
+fn status_lists_a_container_once_when_both_lists_name_it() {
+    let f = Fixture::new("r7", "project.yml extra.yml", "demo-db penpot-frontend-1");
+    f.running(&["demo-db", "penpot-frontend-1"]);
+    f.containers_of("extra.yml", &["penpot-frontend-1 running", "penpot-backend-1 running"]);
+    let output = f.run(&["status"]);
+    let out = text(&output);
+    assert_eq!(out.matches("penpot-frontend-1").count(), 1, "{out}");
+    assert!(out.contains("penpot-backend-1"), "{out}");
 }

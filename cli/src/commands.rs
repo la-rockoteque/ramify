@@ -985,29 +985,38 @@ pub fn shared_down(args: &[String]) -> i32 {
         }
         println!("shared {service} :{port} stopped — every worktree pointed at it now reaches nothing");
     }
-    if containers {
-        stop_containers(&config);
+    if containers && !stop_containers(&config) {
+        return 1;
     }
     0
 }
 
 /// `compose stop` keeps the containers and their volumes: the next `ramify up` starts them again.
-fn stop_containers(config: &Config) {
+/// False when a file fails, so the caller does not report the memory as free.
+fn stop_containers(config: &Config) -> bool {
     let files = config.compose_files();
     if files.is_empty() {
         println!("no RAMIFY_COMPOSE_FILE: no shared container to stop");
     }
+    let mut stopped = true;
     for file in &files {
         let path = file.path.display();
         match Command::new("docker").args(file.args()).arg("stop").output() {
             Ok(output) if output.status.success() => println!("containers of {path} stopped"),
-            Ok(output) => eprintln!(
-                "ramify: docker compose stop failed for {path}: {}",
-                String::from_utf8_lossy(&output.stderr).trim()
-            ),
-            Err(error) => eprintln!("ramify: docker compose stop failed for {path}: {error}"),
+            Ok(output) => {
+                stopped = false;
+                eprintln!(
+                    "ramify: docker compose stop failed for {path}: {}",
+                    String::from_utf8_lossy(&output.stderr).trim()
+                );
+            }
+            Err(error) => {
+                stopped = false;
+                eprintln!("ramify: docker compose stop failed for {path}: {error}");
+            }
         }
     }
+    stopped
 }
 
 pub(crate) fn kill_worktree_public(config: &Config, worktree: &str) {
@@ -1242,13 +1251,12 @@ pub fn up() -> i32 {
         .state_dir
         .join(format!("{}.env", config.worktree));
     if env.is_file() && ping_ports(&config, &env) {
-        // `shared-down --containers` can stop the containers under a running stack.
-        let started = ensure_containers(&config, &errors);
-        drop(lock);
-        if let Err(error) = started {
-            eprintln!("ramify: {error}");
-            return 1;
+        // `shared-down --containers` can stop the containers under a running stack. The stack
+        // still answers, so a failed check is only a warning: the card shows, as in 0.10.3.
+        if let Err(error) = ensure_containers(&config, None) {
+            eprintln!("ramify: warning: {error}");
         }
+        drop(lock);
         return card_with_smoke(true);
     }
     kill_worktree(&config, &config.worktree);
@@ -1257,7 +1265,7 @@ pub fn up() -> i32 {
         config.worktree,
         branch_of(&config.repo_root)
     );
-    if let Err(error) = ensure_containers(&config, &errors) {
+    if let Err(error) = ensure_containers(&config, Some(&errors)) {
         drop(lock);
         eprintln!("ramify: {error}");
         return 1;
@@ -1525,13 +1533,15 @@ fn slot_is_stale(config: &Config, slot: u32) -> bool {
     })
 }
 
-fn ensure_containers(config: &Config, errors: &Path) -> Result<(), String> {
+/// Starts each compose file that has a service down. `errors` is `None` when a failure must not
+/// mark the stack as broken.
+fn ensure_containers(config: &Config, errors: Option<&Path>) -> Result<(), String> {
     let files = config.compose_files();
     if config.containers.is_empty() && files.is_empty() {
         return Ok(());
     }
     if Command::new("docker").arg("info").output().map(|output| !output.status.success()).unwrap_or(true) {
-        note_error(errors, "containers", "", "Docker is not running. Start it, then run this again.");
+        note(errors, "containers", "", "Docker is not running. Start it, then run this again.");
         return Err("Docker is not running. Start it, then run this again.".into());
     }
     let missing = if config.containers.is_empty() {
@@ -1547,7 +1557,7 @@ fn ensure_containers(config: &Config, errors: &Path) -> Result<(), String> {
     };
     if missing {
         let Some(file) = files.first() else {
-            note_error(errors, "containers", "", "containers down and no RAMIFY_COMPOSE_FILE to start them");
+            note(errors, "containers", "", "containers down and no RAMIFY_COMPOSE_FILE to start them");
             return Err("containers down and no RAMIFY_COMPOSE_FILE to start them".into());
         };
         let project = file.project.clone().unwrap_or_default();
@@ -1566,7 +1576,7 @@ fn ensure_containers(config: &Config, errors: &Path) -> Result<(), String> {
             .join(format!("{}.compose-{index}.log", config.worktree));
         match services_down(file) {
             Err(message) => {
-                note_error(errors, "containers", "", &message);
+                note(errors, "containers", "", &message);
                 return Err(message);
             }
             Ok(false) => println!("  containers      already up (shared): {path}"),
@@ -1598,46 +1608,60 @@ fn container_running(name: &str) -> bool {
         .unwrap_or(false)
 }
 
-/// The running services of the file, then the output of `config --services`, in the order of 0.10.3.
-fn compose_services(file: &ComposeFile) -> (Vec<String>, std::io::Result<std::process::Output>) {
+/// The running services of a file, and the result of `config --services`, read in the order of 0.10.3.
+struct ComposeServices {
+    running: Vec<String>,
+    all: std::io::Result<std::process::Output>,
+}
+
+fn compose_services(file: &ComposeFile) -> ComposeServices {
     let running = Command::new("docker")
         .args(file.args())
         .args(["ps", "--services", "--status", "running"])
         .output()
         .map(|output| output.stdout)
         .unwrap_or_default();
+    // `config --services` reads the file only, so it takes no project.
+    let file_only = ComposeFile {
+        project: None,
+        ..file.clone()
+    };
     let all = Command::new("docker")
-        .args(file_args_without_project(file))
+        .args(file_only.args())
         .args(["config", "--services"])
         .output();
-    (sorted(&running), all)
+    ComposeServices {
+        running: sorted(&running),
+        all,
+    }
 }
 
 /// The check of 0.10.3: an unreadable project file with no running service counts as up.
 fn project_file_down(file: &ComposeFile) -> bool {
-    let (running, all) = compose_services(file);
-    running != sorted(&all.map(|output| output.stdout).unwrap_or_default())
+    let services = compose_services(file);
+    services.running != sorted(&services.all.map(|output| output.stdout).unwrap_or_default())
 }
 
 /// True when a service of an extra file does not run. An unreadable file is an error, so a wrong
 /// path does not pass as "already up".
 fn services_down(file: &ComposeFile) -> Result<bool, String> {
     let path = file.path.display();
-    let (running, all) = compose_services(file);
+    let ComposeServices { running, all } = compose_services(file);
     let all = all.map_err(|error| format!("docker compose cannot read {path}: {error}"))?;
+    if !all.status.success() {
+        return Err(format!(
+            "docker compose cannot read {path}: {}",
+            String::from_utf8_lossy(&all.stderr).trim()
+        ));
+    }
     let services = sorted(&all.stdout);
-    if !all.status.success() || services.is_empty() {
-        return Err(format!("docker compose cannot read {path}: it names no service"));
+    if services.is_empty() {
+        return Err(format!("{path} names no service"));
     }
     Ok(running != services)
 }
 
-/// `config --services` reads the file only, so it takes no project.
-fn file_args_without_project(file: &ComposeFile) -> Vec<std::ffi::OsString> {
-    vec!["compose".into(), "-f".into(), file.path.clone().into_os_string()]
-}
-
-fn compose_up(file: &ComposeFile, log: &Path, errors: &Path, message: String) -> Result<(), String> {
+fn compose_up(file: &ComposeFile, log: &Path, errors: Option<&Path>, message: String) -> Result<(), String> {
     match Command::new("docker").args(file.args()).args(["up", "-d"]).output() {
         Ok(output) if output.status.success() => {
             let _ = std::fs::write(log, &output.stdout);
@@ -1645,13 +1669,19 @@ fn compose_up(file: &ComposeFile, log: &Path, errors: &Path, message: String) ->
         }
         Ok(output) => {
             let _ = std::fs::write(log, [output.stdout, output.stderr].concat());
-            note_error(errors, "containers", &log.to_string_lossy(), &message);
+            note(errors, "containers", &log.to_string_lossy(), &message);
             Err(message)
         }
         Err(error) => {
-            note_error(errors, "containers", &log.to_string_lossy(), &message);
+            note(errors, "containers", &log.to_string_lossy(), &message);
             Err(format!("{message}: {error}"))
         }
+    }
+}
+
+fn note(errors: Option<&Path>, service: &str, log: &str, message: &str) {
+    if let Some(errors) = errors {
+        note_error(errors, service, log, message);
     }
 }
 
